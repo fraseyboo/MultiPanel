@@ -383,6 +383,64 @@ Any widget, native or legacy, can offer a context menu:
 a right click (not a right drag); `setContextMenuPolicy("actions")` pops up
 a `Menu` of the widget's `actions()` (see `addAction`).
 
+## Vector canvases
+
+`multipanel.vector_canvas` shows a vector drawing whose parts can be
+pointed at and clicked: a diagram of joints, a floor plan, a schematic.
+The model is separate from the widgets:
+
+- `VectorDrawing`: triangles with RGBA cell colours in the unit square
+  (`u` right, `v` up), from an icon file (`VectorDrawing.from_file(svg,
+  cache_path=...)`; SVG sources use `<path>` elements, as icons do) or
+  from polydata. `color_regions(colors)` finds connected blobs of given
+  colours.
+- `CanvasItem`: an interactable element: `key`, a hit shape, the drawing
+  `cells` that show its state, `tooltip`, `enabled` and `data`. Shapes:
+  `"circle"` (`centre`, `radius`, hit within `hit_slack` radii; markers),
+  `"rect"` (`CanvasItem.rect(key, (u0, u1, v0, v1))`) or `"cells"` (hit on
+  the item's own triangles, for irregular outlines such as organs; where
+  they overlap, the one drawn on top wins, and markers win over
+  outlines). Items without cells are invisible hotspots.
+- `ItemStyle`: hovered items are lightened (`hover_lighten`), the selected
+  item takes `selected` (green by default; `None` keeps its colours),
+  disabled items fade (`disabled_alpha`). With `dim_others`, every other
+  item fades toward `dim_color` while one is selected.
+- `CanvasScene`: a drawing and its items, with `hovered`/`selected` state
+  (`set_hovered`, `set_selected`, `set_item_enabled`, `item_at(u, v)`).
+  `CanvasScene.from_color_regions(drawing, colors, anchors, shape=...)`
+  makes items from blobs of colour, each anchor point (`{key: (u, v)}`, or
+  `{key: [(u, v), ...]}` for an item of several blobs) claiming the nearest
+  blob, closest pairs first, so shapes drawn in an SVG become items
+  without listing their geometry.
+- `CanvasPages`: several scenes shown one at a time (views of one
+  subject), sharing a selection; `select(key, follow=True)` switches to a
+  page that has the item.
+
+`VectorCanvas` is the VTK widget and `multipanel.qt_vector_canvas.
+QtVectorCanvas` its Qt twin, with the same interface: `setContent(scene,
+scenes or pages)`, `selectItem(key, follow)`, `cyclePage(step)`,
+`setCurrentIndex`, `currentScene()`, `itemAt(...)`, and the signals
+`itemClicked(key)`, `itemHovered(key or None)` and
+`currentPageChanged(scene)`. A click selects the item unless
+`select_on_click=False`. Hovering an item highlights it and shows its
+tooltip; elsewhere the canvas's own `hover_text` shows. In a layout the
+canvas fills the width and asks for the height its drawing needs
+(height-for-width), up to `max_height_fraction` of the window, beyond which
+the drawing fits the height instead.
+
+```python
+from multipanel.vector_canvas import CanvasScene, VectorCanvas, VectorDrawing
+
+drawing = VectorDrawing.from_file("joints.svg", cache_path="joints.vtk")
+joints = CanvasScene.from_color_regions(
+    drawing, [(248, 69, 65)], {"knee": (0.4, 0.3), "hip": (0.4, 0.55)},
+    tooltips=str.capitalize)
+canvas = VectorCanvas(renderer, interactor, joints,
+                      hover_text="Click a joint")
+canvas.itemClicked.connect(select_joint)
+column.addWidget(canvas)
+```
+
 ## Actions and shortcuts
 
 `multipanel.actions` provides `Action`, `ActionGroup`, `KeySequence` and
@@ -791,6 +849,7 @@ a widget. `examples/chart_demos.py` still shows them.
 - `multipanel.overlay`: `Popup` and the per-renderer `OverlayLayer`
 - `multipanel.actions`: `Action`, `ActionGroup`, `KeySequence`, `Shortcut`
 - `multipanel.standard`: labels, buttons, toggles, progress, menus, combo boxes
+- `multipanel.vector_canvas`: `VectorCanvas` and its model (drawings, items, scenes, pages); `multipanel.qt_vector_canvas`: `QtVectorCanvas`
 - `multipanel.text_buffer` / `multipanel.clipboard`: text editing model and clipboard
 - `multipanel.widgets`: backward-compatible namespace containing all widgets
 - `multipanel.composite` / `multipanel.legacy`: composite versions of the controls that subclass VTK widgets, and the native classes

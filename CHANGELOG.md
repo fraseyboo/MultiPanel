@@ -4,6 +4,19 @@ All notable changes to MultiPanel will be documented here.
 
 ## Unreleased
 
+- Vector canvases (`multipanel.vector_canvas`, `multipanel.qt_vector_canvas`):
+  a drawing with interactable items (hover highlight, per-item tooltips,
+  selection, pages), filling its layout's width with height-for-width.
+  `VectorButtonWidget._icon_rect` lets subclasses place the icon.
+  Items can be `"cells"`-shaped (hit on their own triangles, topmost
+  first) and made of several blobs; `ItemStyle.dim_others` fades the
+  unselected items.
+- Icons in sub-folders of a format folder find their source:
+  `vtk_icons/set/x.vtk` → `svg_icons/set/x.svg`.
+- SVG conversion no longer crashes (Triangle segfault) on paths whose
+  duplicate points left zero-length segments; duplicates are merged with
+  `icon_converter.merge_duplicate_vertices`.
+
 Fixes found while porting COMPTON to MultiPanel
 (`tests/test_host_integration.py` covers each):
 

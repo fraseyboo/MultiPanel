@@ -29,18 +29,25 @@ def icon_sources(path, formats=("svg", "png")):
     of the path (a directory such as ``multipanel`` keeps its name):
 
     1. the matching folder next to the icon's: ``…/vtk_icons/x.vtk`` →
-       ``…/svg_icons/x.svg``, then ``…/png_icons/x.png``;
+       ``…/svg_icons/x.svg``, then ``…/png_icons/x.png`` (sub-folders
+       keep their place: ``vtk_icons/set/x.vtk`` → ``svg_icons/set/x.svg``);
     2. the icon's own folder: ``…/x.svg``;
     3. the package's icon folders (for paths from elsewhere).
     """
     path = Path(path)
     stem, folder = path.stem, path.parent
-    in_format_folder = folder.name.endswith("_icons") and \
-        folder.name[:-len("_icons")] in ICON_FORMATS
+    # The nearest enclosing format folder (vtk_icons, svg_icons, ...).
+    format_folder = next(
+        (parent for parent in path.parents
+         if parent.name.endswith("_icons") and
+         parent.name[:-len("_icons")] in ICON_FORMATS), None)
+    inside = (path.parent.relative_to(format_folder)
+              if format_folder is not None else None)
     candidates = []
     for fmt in formats:
-        if in_format_folder:
-            candidates.append(folder.parent / f"{fmt}_icons" / f"{stem}.{fmt}")
+        if format_folder is not None:
+            candidates.append(format_folder.parent / f"{fmt}_icons" /
+                              inside / f"{stem}.{fmt}")
         candidates.append(folder / f"{stem}.{fmt}")
     for fmt in formats:
         candidates.append(Path(icon_folder(fmt)) / f"{stem}.{fmt}")

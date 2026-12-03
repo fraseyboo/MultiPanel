@@ -515,6 +515,31 @@ def convert_hex_color(hex_color):
         return (random_color[0], random_color[1], random_color[2])
 
 
+def merge_duplicate_vertices(vertices, segments, tol=1e-8):
+    """``(vertices, segments)`` with coincident vertices (within ``tol``)
+    merged into their first occurrence, and the zero-length and repeated
+    segments that merging leaves dropped (Triangle crashes on either)."""
+    vertices = np.asarray(vertices, dtype=np.float64).reshape(-1, 2)
+    segments = np.asarray(segments, dtype=np.int32).reshape(-1, 2)
+    first = np.arange(len(vertices))
+    for i in range(len(vertices)):
+        if first[i] != i:
+            continue
+        close = np.flatnonzero(np.all(np.isclose(
+            vertices[i + 1:], vertices[i], atol=tol), axis=1)) + i + 1
+        first[close[first[close] == close]] = i
+    kept = np.flatnonzero(first == np.arange(len(vertices)))
+    renumber = np.full(len(vertices), -1, dtype=np.int32)
+    renumber[kept] = np.arange(len(kept), dtype=np.int32)
+    segments = renumber[first[segments]]
+    segments = segments[segments[:, 0] != segments[:, 1]]
+    if len(segments):
+        _, unique = np.unique(np.sort(segments, axis=1), axis=0,
+                              return_index=True)
+        segments = segments[np.sort(unique)]
+    return vertices[kept], segments.astype(np.int32)
+
+
 def same_point(p1, p2, tol=1e-8):
     """Execute the same point operation."""
     return (
@@ -744,10 +769,51 @@ def hole_points(boundaries, fill_rule="nonzero"):
     return holes
 
 
+# Element types in the order svgpathtools.svg2paths returns them (each in
+# document order).
+_SVG2PATHS_ORDER = ("path", "polyline", "polygon", "line", "ellipse",
+                    "circle", "rect")
+
+
+def ancestor_transforms(svg_path_str):
+    """Combined ``<g transform>`` of each element's ancestors (3 x 3).
+
+    Listed in the order of ``svgpathtools.svg2paths``. ``svg2paths`` only
+    reports an element's own ``transform``; a group transform such as an
+    Inkscape mirror (``matrix(-1,0,0,1,...)``) would otherwise be lost.
+    """
+    from xml.dom import minidom
+
+    doc = minidom.parse(svg_path_str)
+    result = []
+    for tag in _SVG2PATHS_ORDER:
+        for element in doc.getElementsByTagName(tag):
+            chain = []
+            node = element.parentNode
+            while node is not None and getattr(node, "tagName", None):
+                value = node.getAttribute("transform")
+                if value:
+                    chain.append(parse_svg_transform(value))
+                node = node.parentNode
+            matrix = np.eye(3)
+            for transform in reversed(chain):        # outermost first
+                matrix = matrix @ transform
+            result.append(matrix)
+    doc.unlink()
+    return result
+
+
 def convert_svg_to_triangles(svg_path_str, invert_y=True, plot=False, normalize=True, triangulate_opts='pq10', arc_resolution=5):
 
     """Convert svg to triangles."""
     paths, attributes = svgpathtools.svg2paths(svg_path_str)
+    try:
+        group_transforms = ancestor_transforms(svg_path_str)
+    except Exception as exc:              # malformed XML: own transforms only
+        logger.debug("Could not read SVG group transforms: %s", exc)
+        group_transforms = []
+    if len(group_transforms) != len(paths):
+        group_transforms = [np.eye(3)] * len(paths)
 
 
 
@@ -777,10 +843,12 @@ def convert_svg_to_triangles(svg_path_str, invert_y=True, plot=False, normalize=
 
         previous_end = None
 
-        transform = attributes[pnum].get("transform")
+        own = attributes[pnum].get("transform")
+        group = group_transforms[pnum]
+        transform = bool(own) or not np.allclose(group, np.eye(3))
 
         if transform:
-            tf = parse_svg_transform(transform)
+            tf = group @ (parse_svg_transform(own) if own else np.eye(3))
 
         for seg in path:
 
@@ -875,17 +943,8 @@ def convert_svg_to_triangles(svg_path_str, invert_y=True, plot=False, normalize=
 
 
 
-        # check for duplicate vertices and remove them
-        for i in range(len(vertices)):
-            for j in range(i+1, len(vertices)):
-                if j >= len(vertices):
-                    continue
-                if same_point(vertices[i], vertices[j]):
-                    segments[segments == j] = i  # redirect segments to the first vertex
-                    
-                    # delete the duplicate vertex
-                    vertices = np.delete(vertices, j, axis=0)
-                    segments[segments > j] -= 1  # adjust segment indices after deletion
+        # Triangle crashes on repeated vertices and zero-length segments.
+        vertices, segments = merge_duplicate_vertices(vertices, segments)
 
 
         A = {

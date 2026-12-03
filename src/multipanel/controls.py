@@ -4743,13 +4743,14 @@ class VectorButtonWidget(WidgetMixin):
                         painter.DrawPolyData(
                             0.0, 0.0, tile, tile.GetCellData().GetScalars(),
                             vtk.VTK_SCALAR_MODE_USE_CELL_DATA)
-                    # Inset the icon so the tile frames it.
-                    inset = 0.14
-                    button_bottom_left = (
-                        button_bottom_left[0] + button_size[0] * inset,
-                        button_bottom_left[1] + button_size[1] * inset)
-                    button_size = [button_size[0] * (1 - 2 * inset),
-                                   button_size[1] * (1 - 2 * inset)]
+                # Where the unit icon square goes (inset inside a tile).
+                x0, x1, y0, y1 = button._icon_rect(
+                    button_bottom_left[0],
+                    button_bottom_left[0] + button_size[0],
+                    button_bottom_left[1],
+                    button_bottom_left[1] + button_size[1])
+                button_bottom_left = (x0, y0)
+                button_size = [x1 - x0, y1 - y0]
 
                 if button.show_background:
                     painter.GetBrush().SetColor(200, 200, 200, 255)
@@ -4768,7 +4769,8 @@ class VectorButtonWidget(WidgetMixin):
                     source = button.build_symbols(button.input_data)
                 button.polydata = source
                 cache_key = (id(source), source.GetMTime(),
-                             tuple(window_size), tuple(paint_bounds))
+                             tuple(window_size), tuple(paint_bounds),
+                             (x0, x1, y0, y1))
                 if getattr(button, "_paint_cache_key", None) != cache_key:
                     button._paint_cache = button.scale_polydata(
                         source, window_size=button_size,
@@ -4908,6 +4910,33 @@ class VectorButtonWidget(WidgetMixin):
             ]
             self._tile_key = key
         return self._tile_pds
+
+    ICON_INSET = 0.14     # icon margin inside a rounded tile, per side
+
+    def _inset_icon_rect(self, x0, x1, y0, y1):
+        """The part of tile ``(x0, x1, y0, y1)`` the icon is drawn in."""
+        if getattr(self, "background_style", None) != "rounded":
+            return x0, x1, y0, y1
+        dx = (x1 - x0) * self.ICON_INSET
+        dy = (y1 - y0) * self.ICON_INSET
+        return x0 + dx, x1 - dx, y0 + dy, y1 - dy
+
+    def _icon_rect(self, x0, x1, y0, y1):
+        """Display-pixel rectangle the unit icon square is drawn in, given
+        the widget's own rectangle. Subclasses that place the drawing
+        differently (e.g. fitted to its own extent) override this; painting
+        and :meth:`icon_pixel_bounds` both use it."""
+        return self._inset_icon_rect(x0, x1, y0, y1)
+
+    def icon_pixel_bounds(self):
+        """Display-pixel ``(x0, x1, y0, y1)`` the normalised icon fills.
+
+        Icon point ``(u, v)`` is drawn at ``(x0 + u (x1 - x0),
+        y0 + v (y1 - y0))``; use this to map clicks to icon coordinates
+        (``pixel_bounds`` is the whole tile, including its margin).
+        """
+        self._update_pixel_bounds()
+        return self._icon_rect(*(float(v) for v in self.pixel_bounds))
 
     def _paint_bounds(self):
         """Return the aspect-corrected normalized bounds used for painting."""
@@ -5663,7 +5692,13 @@ class ValueChangerWidget(WidgetMixin):
             value = self.Representation.max_value
         old_value = self.Representation.current_value
         self.Representation.current_value = value
-        self.value_text_widget.GetTextActor().SetInput(f"{self.Representation.current_value:.2f}")
+        display = f"{self.Representation.current_value:.2f}"
+        field = self.value_text_widget
+        if hasattr(field, "orig_text"):
+            # The field redraws from its own text on relayout; keep it in step.
+            field.text = display
+            field.orig_text = display
+        field.GetTextActor().SetInput(display)
         self._centre_field_text()   # width may change (e.g. 0.00 -> -10.00)
         self.value_text_widget.GetTextActor().Modified()
         if not math.isclose(old_value, value, rel_tol=0.0, abs_tol=1e-12):
