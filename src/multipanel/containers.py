@@ -3,6 +3,7 @@
 from ._widget_support import *
 from .controls import *
 from .controls import _SliderAPI, dummy_callback
+from .core import QWIDGETSIZE_MAX
 import logging
 
 logger = logging.getLogger(__name__)
@@ -883,6 +884,19 @@ class ScrollablePanel(WidgetMixin):
 
     def defaultSizePolicy(self):
         return SizePolicy(SizePolicy.Expanding, SizePolicy.Expanding)
+
+    @property
+    def vertical_resize_grip(self):
+        """Embedded lists get a bottom grip in their panel's layout."""
+        return self.embedded
+
+    def canResizeVertically(self):
+        """A docked list can always be dragged taller or shorter."""
+        return True
+
+    def dockMinimumHeight(self):
+        return (self._title_band_height() + 3 * self.element_height
+                + 2 * self.buffer)
 
     def sizeHint(self):
         return (200.0, 160.0)
@@ -3258,6 +3272,124 @@ class WidgetPanel(WidgetMixin):
         hint = self.contentLayout().sizeHint()[1]
         return hint * ui_scale() / self._window_height()
 
+    # -- vertical resizing ----------------------------------------------------
+    #
+    # A docked panel whose layout holds a vertically expanding element (such
+    # as an embedded ScrollablePanel) can be dragged taller by its bottom
+    # edge; the extra height goes to the expanding elements.  Embedded
+    # elements that opt in (``vertical_resize_grip``) have their own bottom
+    # grip, which sets their preferred height.
+
+    def canResizeVertically(self):
+        layout = self.contentLayout()
+        return layout is not None and any(
+            item.growsVertically() for item in layout.widgetItems())
+
+    def dockMinimumHeight(self):
+        layout = self.contentLayout()
+        if layout is None:
+            return None
+        return (self._header_band() + layout.minimumSize()[1] * ui_scale()
+                / self._window_height() + self.buffer)
+
+    def dockMaximumHeight(self):
+        layout = self.contentLayout()
+        if layout is None:
+            return None
+        maximum = layout.maximumSize()[1]
+        if maximum >= QWIDGETSIZE_MAX:
+            return None
+        return (self._header_band() + maximum * ui_scale()
+                / self._window_height() + self.buffer)
+
+    def _sync_element_grips(self):
+        layout = self.contentLayout()
+        grips = self.__dict__.setdefault("_element_grips", {})
+        wanted = []
+        if layout is not None:
+            for item in layout.widgetItems():
+                if (getattr(item.widget, "vertical_resize_grip", False) and
+                        hasattr(item.widget, "GetBounds")):
+                    wanted.append(item.widget)
+        for key in [key for key in grips if key not in
+                    {id(widget) for widget in wanted}]:
+            grips.pop(key)[1].Delete()
+        for widget in wanted:
+            if id(widget) not in grips:
+                grips[id(widget)] = (widget, self._make_element_grip(widget))
+                background = getattr(widget, "panel_background", None)
+                if background is not None:
+                    # The layout owns its geometry now: no legacy edge drag.
+                    background.resizable = False
+
+    def _layout_item_for(self, widget):
+        layout = self.contentLayout()
+        if layout is None:
+            return None
+        for item in layout.widgetItems():
+            if item.widget is widget:
+                return item
+        return None
+
+    def _make_element_grip(self, widget):
+        from .resize_grip import VerticalResizeGrip
+
+        drag = {}
+
+        def edge():
+            if (self._panel_collapsed or not self._pane_visible or
+                    self.contentLayout() is None):
+                return None
+            item = self._layout_item_for(widget)
+            if item is None or item.effectivelyHidden():
+                return None
+            x0, x1, y0, _y1 = widget.GetBounds()[:4]
+            pane = self.parent_pane
+            if pane is not None and not pane.bounds[2] < y0 < pane.bounds[3]:
+                return None
+            if pane is not None:
+                # At the panel's bottom the two edges coincide: the panel's
+                # grip wins (it grows this expanding element anyway).
+                from .resize_grip import GRIP_SLACK_PX
+                gap_px = (y0 - self.GetBounds()[2]) * self._window_height()
+                if gap_px <= 2 * GRIP_SLACK_PX and pane.panelResizable(self):
+                    return None
+            return (x0, x1, y0)
+
+        def start():
+            bounds = widget.GetBounds()
+            drag["height"] = ((bounds[3] - bounds[2]) * self._window_height()
+                              / ui_scale())
+            pane = self.parent_pane
+            drag["panel"] = (pane.panelHeight(self) if pane is not None
+                             else None)
+
+        def move(travel_px):
+            item = self._layout_item_for(widget)
+            if item is None:
+                return
+            low, high = item.minimumSize()[1], widget.maximumSize()[1]
+            height = min(max(drag["height"] + travel_px / ui_scale(), low),
+                         high)
+            pane = self.parent_pane
+            if drag["panel"] is not None and pane is not None:
+                # The panel keeps its dragged height plus this change.
+                pane._user_heights[self] = drag["panel"] + height - drag["height"]
+            widget.setPreferredHeight(height)
+            if pane is not None:
+                pane.layout(render=True)
+            else:
+                self.update_layout(render=True)
+
+        def reset():
+            widget.setPreferredHeight(None)
+            if self.parent_pane is not None:
+                self.parent_pane.layout(render=False)
+
+        return VerticalResizeGrip(
+            self.renderer, self.interactor, edge, move, on_start=start,
+            on_reset=reset, name=f"{self.panel_title}_element_grip")
+
     def _window_height(self):
         return max(1, self.interactor.GetRenderWindow().GetSize()[1])
 
@@ -3297,6 +3429,7 @@ class WidgetPanel(WidgetMixin):
             finally:
                 layout._applying = False
         self._sync_layout_visibility()
+        self._sync_element_grips()
 
     def layoutRequestEvent(self, layout):
         """Resize for the layout's new hint, then lay it out."""
@@ -3572,6 +3705,8 @@ class WidgetPanel(WidgetMixin):
 
     def Delete(self):
         self.observerRegistry().clear()
+        for _widget, grip in self.__dict__.pop("_element_grips", {}).values():
+            grip.Delete()
         for name, widget in list(self.added_widgets.items()):
             if name in {'panel_title', 'collapse_button'} or widget is not None:
                 if hasattr(widget, 'close'):
@@ -3647,6 +3782,10 @@ class DockPane(WidgetMixin):
         # WidgetPanel content scales with width, so their dock height does
         # too (height / available width, recorded when added).
         self._panel_aspect = {}
+        # Heights the user dragged panels to (logical px), and their grips.
+        self._user_heights = {}
+        self._panel_grips = {}
+        self.panelHeightChanged = Signal(self)
         self.tab_bar = None
         self._min_width_spec = self._dock_length(0.08)
         self._max_width_spec = self._dock_length(0.45)
@@ -4370,6 +4509,7 @@ class DockPane(WidgetMixin):
             panel.panel_background.keep_aspect_ratio = False
             panel.panel_background.movable = False
             panel.panel_background.resizable = False
+        self._panel_grips[panel] = self._make_panel_grip(panel)
         self.layout()
         return panel
 
@@ -4379,6 +4519,10 @@ class DockPane(WidgetMixin):
             self._panel_heights.pop(panel, None)
             self._panel_tab.pop(panel, None)
             self._explicit_heights.discard(panel)
+            self._user_heights.pop(panel, None)
+            grip = self._panel_grips.pop(panel, None)
+            if grip is not None:
+                grip.Delete()
             panel.parent_pane = None
             if isinstance(panel, WidgetMixin) and \
                     panel.parentWidget() is self:
@@ -4392,6 +4536,11 @@ class DockPane(WidgetMixin):
                 # A pill exactly two corner radii tall.
                 return collapsed_panel_height(self.interactor)
             return max(.045, self.width * .22)
+        user = self._user_heights.get(panel)
+        if user is not None:
+            low, high = self._panel_height_limits(panel)
+            frac = user * ui_scale() / self._window_size()[1]
+            return min(max(frac, low), high)
         dock_height = getattr(panel, "dockHeight", None)
         height = dock_height() if callable(dock_height) else None
         if height is not None and panel not in self._explicit_heights:
@@ -4401,6 +4550,83 @@ class DockPane(WidgetMixin):
             available = max(1e-9, self.width - self._tab_bar_width() - 2 * self.margin)
             return aspect * available
         return self._panel_heights[panel]
+
+    # ---- vertical panel resizing ----------------------------------------
+    def _panel_height_limits(self, panel):
+        """``(minimum, maximum)`` dock height (window fraction) of *panel*."""
+        minimum = getattr(panel, "dockMinimumHeight", None)
+        maximum = getattr(panel, "dockMaximumHeight", None)
+        low = minimum() if callable(minimum) else None
+        high = maximum() if callable(maximum) else None
+        low = .06 if low is None else float(low)
+        high = 4.0 if high is None else float(high)   # several screens
+        return low, max(low, high)
+
+    def panelResizable(self, panel):
+        """Whether *panel* can be dragged taller or shorter in this dock."""
+        if panel not in self.panels:
+            return False
+        if (getattr(panel, "_panel_collapsed", False) or
+                getattr(panel, "collapsed", False)):
+            return False
+        check = getattr(panel, "canResizeVertically", None)
+        return bool(check()) if callable(check) else False
+
+    def panelHeight(self, panel):
+        """The user height of *panel* in logical px, or ``None`` (natural)."""
+        return self._user_heights.get(panel)
+
+    def setPanelHeight(self, panel, height):
+        """Fix *panel*'s height (logical px) as a drag would; ``None``
+        returns it to its natural height."""
+        if height is None:
+            self._user_heights.pop(panel, None)
+        else:
+            low, high = self._panel_height_limits(panel)
+            scale = self._window_size()[1] / ui_scale()
+            self._user_heights[panel] = min(max(float(height), low * scale),
+                                            high * scale)
+        self.layout(render=False)
+        self.panelHeightChanged.emit(panel)
+
+    def _make_panel_grip(self, panel):
+        from .resize_grip import VerticalResizeGrip
+
+        drag = {}
+
+        def edge():
+            if (not self.enabled or self.collapsed or self.content_collapsed
+                    or panel not in self._tab_panels()):
+                return None
+            x0, x1, y0, _y1 = panel.GetBounds()[:4]
+            if not self.bounds[2] < y0 < self.bounds[3]:
+                return None          # scrolled out of the pane
+            return (x0, x1, y0)
+
+        def start():
+            drag["height"] = self._effective_height(panel)
+
+        def move(travel_px):
+            height_px = (drag["height"] * self._window_size()[1] + travel_px)
+            low, high = self._panel_height_limits(panel)
+            scale = self._window_size()[1] / ui_scale()
+            self._user_heights[panel] = min(max(height_px / ui_scale(),
+                                                low * scale), high * scale)
+            self.layout(render=True)
+
+        def end():
+            self.panelHeightChanged.emit(panel)
+
+        def reset():
+            self.setPanelHeight(panel, None)
+            self.interactor.GetRenderWindow().Render()
+
+        name = getattr(panel, "panel_title", "panel")
+        return VerticalResizeGrip(
+            self.renderer, self.interactor, edge, move, on_start=start,
+            on_end=end, on_reset=reset,
+            active=lambda: self.panelResizable(panel),
+            name=f"{name}_height_grip")
 
     def layout(self, render=False):
         """Size and position children, enabling scrolling only on overflow."""
@@ -4611,6 +4837,11 @@ class DockPane(WidgetMixin):
             'collapsed': self.collapsed,
             'contentCollapsed': self.content_collapsed,
             'scrollOffset': self.scroll_offset,
+            'panelHeights': {
+                panel.objectName(): height
+                for panel, height in self._user_heights.items()
+                if isinstance(panel, WidgetMixin)
+            },
             'panels': {
                 panel.objectName(): panel.saveState()
                 for panel in self.panels
@@ -4642,6 +4873,14 @@ class DockPane(WidgetMixin):
             self._stop_scroll_animation()
             self.scroll_offset = max(
                 0.0, float(state.get('scrollOffset', self.scroll_offset)))
+            heights = state.get('panelHeights', {})
+            for panel in self.panels:
+                if isinstance(panel, WidgetMixin):
+                    height = heights.get(panel.objectName())
+                    if height is None:
+                        self._user_heights.pop(panel, None)
+                    else:
+                        self._user_heights[panel] = float(height)
             panel_states = state.get('panels', {})
             for panel in self.panels:
                 if (isinstance(panel, WidgetMixin) and
@@ -4657,6 +4896,9 @@ class DockPane(WidgetMixin):
 
     def Delete(self):
         self.observerRegistry().clear()
+        for grip in self._panel_grips.values():
+            grip.Delete()
+        self._panel_grips.clear()
         for panel in list(self.panels):
             if hasattr(panel, 'close'):
                 panel.close()

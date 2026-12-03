@@ -1032,6 +1032,23 @@ class WidgetMixin:
         self.setMinimumHeight(height)
         self.setMaximumHeight(height)
 
+    def preferredHeight(self):
+        """User-chosen height in logical px (e.g. from a resize grip), or
+        ``None`` for the widget's own ``sizeHint``."""
+        return getattr(self, "_ui_preferred_height", None)
+
+    def setPreferredHeight(self, height):
+        """Override the height of ``sizeHint`` (``None`` restores it).
+
+        Layouts still honour the minimum and maximum sizes; this is what a
+        vertical resize grip sets when the element is dragged.
+        """
+        from .units import parse_length
+
+        self._ui_preferred_height = (
+            None if height is None else float(parse_length(height, "px").value))
+        self.updateGeometry()
+
     def _raw_pair(self, name, default):
         pair = getattr(self, name, None)
         return (default, default) if pair is None else pair

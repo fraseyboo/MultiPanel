@@ -303,7 +303,17 @@ class WidgetItem(_Item):
     # maximumSize and sizeHint all need them).
     @_memoized
     def _widget_hint(self):
-        return self.widget.sizeHint()
+        hint = self.widget.sizeHint()
+        preferred = getattr(self.widget, "_ui_preferred_height", None)
+        if preferred is not None:
+            hint = (hint[0], float(preferred))
+        return hint
+
+    def growsVertically(self):
+        """Whether spare height goes to this widget (it expands and is not
+        capped at its hint)."""
+        return (not self.isEmpty() and bool(self.policy(1) & EXPAND) and
+                self.maximumSize()[1] > self.sizeHint()[1] + _EPS)
 
     @_memoized
     def _widget_minimum_hint(self):
