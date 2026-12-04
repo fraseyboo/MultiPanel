@@ -3646,6 +3646,16 @@ class WidgetPanel(WidgetMixin):
         self.layoutChanged.emit()
         return widget
 
+    def nameWidget(self, name, widget):
+        """Make *widget*, placed with this panel's content layout (not by
+        panel offsets), findable as ``widget(name)`` like the panel's own
+        elements; returns it for ``layout.addWidget(...)``."""
+        if name in self.added_widgets or name in getattr(
+                self, "_detached_elements", {}):
+            raise KeyError(f'widget {name!r} already exists')
+        self.__dict__.setdefault("_detached_elements", {})[name] = widget
+        return widget
+
     def removeWidget(self, widget_or_name):
         name = (widget_or_name if isinstance(widget_or_name, str) else
                 next((key for key, value in self.added_widgets.items()

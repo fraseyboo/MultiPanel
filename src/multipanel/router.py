@@ -134,6 +134,7 @@ class EventRouter:
         self._filters = []
         self._tags = []
         self._grabber_ref = None
+        self._grab_button = None        # the button whose press made the grab
         self._buttons = set()
         self._hover = []                # weakrefs, deepest first
         self.hoverChanged = Signal()    # deepest widget under the pointer
@@ -551,12 +552,19 @@ class EventRouter:
                 and abs(x - last_x) <= limit and abs(y - last_y) <= limit)
 
     def _on_press(self, caller, button, x, y, mods, chain, grabber):
+        if button in self._buttons:
+            # This button's release never arrived (released outside the
+            # window, or swallowed): end that press before starting another.
+            self._end_lost_press(button, x, y, mods, grabber)
+            grabber = self.mouseGrabber()
         now = self._now_ms()
         double = self._is_double_click(caller, button, x, y, now)
         self._last_press = None if double else (button, now, x, y)
         self._buttons.add(button)
         if button == "right":
             self._right_press = (x, y)
+        if button == "left":
+            self._release_text_focus(chain)
         kind = MouseEvent.DOUBLE_CLICK if double else MouseEvent.PRESS
         handler = "mouseDoubleClickEvent" if double else "mousePressEvent"
         event = MouseEvent(kind, (x, y), button, self._buttons, mods)
@@ -576,12 +584,16 @@ class EventRouter:
                              or _menu_policy(widget)), None)
             if receiver is not None:
                 self._grabber_ref = weakref.ref(receiver)
+                self._grab_button = button
                 return True
         if receiver is None:
-            if not chain and button == "left":
-                self._release_text_focus()
             return False
         self._grabber_ref = weakref.ref(receiver)
+        # The grab ends with this button's release, whatever else the router
+        # believes is held: a release it never saw (a camera drag in the
+        # scene takes VTK's event focus until its button is up) must not
+        # make one widget take every later click.
+        self._grab_button = button
         if (_enabled(receiver)
                 and receiver.focusPolicy() in ("StrongFocus", "ClickFocus")):
             interactor = self._interactor()
@@ -590,15 +602,32 @@ class EventRouter:
             receiver.setFocus(reason="mouse")
         return True
 
-    def _release_text_focus(self):
-        """A press on the scene takes focus from a native text editor, as
-        clicking a QVTK view does in Qt, so later keys reach the scene.
-        (Legacy text widgets end their own editing on outside clicks.)"""
+    def _end_lost_press(self, button, x, y, mods, grabber):
+        self._buttons.discard(button)
+        try:
+            if grabber is not None:
+                self._send(grabber, "mouseReleaseEvent", MouseEvent(
+                    MouseEvent.RELEASE, (x, y), button, self._buttons, mods))
+        finally:
+            if not self._buttons or button == self._grab_button:
+                self._grabber_ref = None
+                self._grab_button = None
+
+    def _release_text_focus(self, chain=()):
+        """A press outside a native editor (on the scene, a legacy control
+        or another widget) takes focus from it, as clicking a QVTK view does
+        in Qt, so its edit ends and later keys go elsewhere.  (Legacy text
+        widgets end their own editing on outside clicks.)"""
         manager = FocusManager._instances.get(self._interactor())
         focused = manager.focusWidget() if manager is not None else None
-        if focused is not None and _is_native(focused) and \
-                getattr(focused, "editing", False):
-            manager.clearFocus(reason="mouse")
+        if focused is None or not _is_native(focused) or \
+                not getattr(focused, "editing", False) or focused in chain:
+            return
+        from .overlay import Popup
+
+        if any(isinstance(widget, Popup) for widget in chain):
+            return               # menus and completion lists keep the edit
+        manager.clearFocus(reason="mouse")
 
     def _on_release(self, caller, button, x, y, mods, chain, grabber):
         self._buttons.discard(button)
@@ -606,16 +635,22 @@ class EventRouter:
                            self._buttons, mods)
         target = chain[0] if chain else None
         consumed = False
-        if self._filtered(grabber or target, event):
-            consumed = True
-        elif grabber is not None:
-            self._send(grabber, "mouseReleaseEvent", event)
-            consumed = True
-        else:
-            consumed = self._bubble(chain, "mouseReleaseEvent", event) is not None
-        if not self._buttons:
-            self._grabber_ref = None
-            self._update_hover(x, y, chain)
+        try:
+            if self._filtered(grabber or target, event):
+                consumed = True
+            elif grabber is not None:
+                self._send(grabber, "mouseReleaseEvent", event)
+                consumed = True
+            else:
+                consumed = (self._bubble(chain, "mouseReleaseEvent", event)
+                            is not None)
+        finally:
+            # Even when a release handler raises, the press grab ends here:
+            # a grab left behind would capture every later click.
+            if not self._buttons or button == self._grab_button:
+                self._grabber_ref = None
+                self._grab_button = None
+                self._update_hover(x, y, chain)
         if button == "right" and self._right_press is not None:
             px, py = self._right_press
             self._right_press = None
